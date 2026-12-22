@@ -27,7 +27,7 @@ pub(super) fn move_all_memories(src_dir: &Path, dst_dir: &Path) -> Result<()> {
     let dst_index = dst_dir.join(INDEX);
     let target_had_index = dst_index.exists();
     move_memories(src_dir, dst_dir, &memory_entries(src_dir))?;
-    if src_index.exists() && !target_had_index {
+    if src_index.exists() && !target_had_index && memory_entries(src_dir).is_empty() {
         if dst_index.exists() {
             let text = std::fs::read_to_string(&src_index)?;
             if text.lines().all(|line| extract_link_target(line).is_none()) {
@@ -323,6 +323,24 @@ mod tests {
             "# Memory\nAlways use pnpm.\n- [A](a.md) - a\n"
         );
         assert!(!fx.src().exists());
+    }
+
+    #[test]
+    fn collision_keeps_source_entry_when_target_has_no_index() {
+        let fx = Fixture::new("collision-no-index");
+        fx.write(&fx.src().join("same.md"), "source copy");
+        fx.write(&fx.src().join("free.md"), "free");
+        fx.write(&fx.src().join(INDEX), "# Mem\n- [Same](same.md) - source\n");
+        fx.write(&fx.dst().join("same.md"), "target copy");
+
+        move_all_memories(&fx.src(), &fx.dst()).unwrap();
+
+        assert_eq!(
+            fx.read(&fx.src().join(INDEX)),
+            "# Mem\n- [Same](same.md) - source\n"
+        );
+        assert!(fx.dst().join("free.md").exists());
+        assert!(!fx.dst().join(INDEX).exists());
     }
 
     #[test]
