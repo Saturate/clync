@@ -30,10 +30,14 @@ pub(super) fn move_all_memories(src_dir: &Path, dst_dir: &Path) -> Result<()> {
     move_memories(src_dir, dst_dir, &memory_entries(src_dir)?)?;
     if src_index.exists() && !target_had_index && memory_entries(src_dir)?.is_empty() {
         if dst_index.exists() {
-            let text = std::fs::read_to_string(&src_index)?;
-            if text.lines().all(|line| extract_link_target(line).is_none()) {
-                std::fs::remove_file(&src_index)?;
-            }
+            let src_text = std::fs::read_to_string(&src_index)?;
+            let dst_text = std::fs::read_to_string(&dst_index)?;
+            let leftover: Vec<&str> = src_text
+                .lines()
+                .filter(|line| !dst_text.lines().any(|existing| existing == *line))
+                .collect();
+            write_atomic(&dst_index, &format!("{dst_text}{}", join_lines(&leftover)))?;
+            std::fs::remove_file(&src_index)?;
         } else {
             std::fs::create_dir_all(dst_dir)?;
             std::fs::rename(&src_index, &dst_index)?;
@@ -134,8 +138,14 @@ fn move_index_entries(src_dir: &Path, dst_dir: &Path, moved: &[String]) -> Resul
             .collect();
         join_lines(&without_kept_links)
     };
-    std::fs::write(&dst_index, dst_text)?;
-    std::fs::write(&src_index, join_lines(&kept_lines))?;
+    write_atomic(&dst_index, &dst_text)?;
+    write_atomic(&src_index, &join_lines(&kept_lines))
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let tmp = path.with_extension("md.clync-tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -341,6 +351,24 @@ mod tests {
         );
         assert!(fx.dst().join("free.md").exists());
         assert!(!fx.dst().join(INDEX).exists());
+    }
+
+    #[test]
+    fn external_links_follow_a_whole_index_move() {
+        let fx = Fixture::new("external-links");
+        fx.write(&fx.src().join("a.md"), "a");
+        fx.write(
+            &fx.src().join(INDEX),
+            "# Memory\n- [A](a.md) - a\n- [Docs](https://example.com) - docs\n",
+        );
+
+        move_all_memories(&fx.src(), &fx.dst()).unwrap();
+
+        assert_eq!(
+            fx.read(&fx.dst().join(INDEX)),
+            "# Memory\n- [A](a.md) - a\n- [Docs](https://example.com) - docs\n"
+        );
+        assert!(!fx.src().exists());
     }
 
     #[test]
