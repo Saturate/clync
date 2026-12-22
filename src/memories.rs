@@ -249,7 +249,7 @@ fn merge_memory_index(remote_src: &Path, local_dst: &Path, cipher: &Cipher) -> R
     Ok(1)
 }
 
-fn merge_memory_md(local: &str, remote: &str) -> String {
+pub(crate) fn merge_memory_md(local: &str, remote: &str) -> String {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     // Track link targets and their positions in local lines
@@ -302,7 +302,7 @@ fn merge_memory_md(local: &str, remote: &str) -> String {
     result
 }
 
-fn extract_link_target(line: &str) -> Option<String> {
+pub(crate) fn extract_link_target(line: &str) -> Option<String> {
     let trimmed = line.trim();
     if !trimmed.starts_with("- [") {
         return None;

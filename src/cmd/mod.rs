@@ -1,6 +1,7 @@
 pub mod checkout;
 pub mod init;
 pub mod join;
+mod mv_memory;
 pub mod sync_cmd;
 
 pub use sync_cmd::{do_pull, do_push};
@@ -380,7 +381,17 @@ fn mv_single_session(
     let encoded = crate::manifest::encode_project_path(&target_path.to_string_lossy());
     let target_dir = projects_dir.join(&encoded);
 
-    move_session(session, &target_dir, &encoded, projects_dir)
+    let dst_jsonl = move_session(session, &target_dir, &encoded)?;
+    let src_memory_dir = project_memory_dir(&session.jsonl_path);
+    let memory_files = mv_memory::session_memories(&dst_jsonl, &src_memory_dir);
+    mv_memory::move_memories(&src_memory_dir, &target_dir.join("memory"), &memory_files)
+}
+
+fn project_memory_dir(session_jsonl: &std::path::Path) -> PathBuf {
+    session_jsonl
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("memory")
 }
 
 fn mv_by_project(
@@ -408,25 +419,30 @@ fn mv_by_project(
     let count = matching.len();
     let mut moved = 0usize;
     for session in &matching {
-        match move_session(session, &target_dir, &target_encoded, projects_dir) {
-            Ok(()) => moved += 1,
+        match move_session(session, &target_dir, &target_encoded) {
+            Ok(_) => moved += 1,
             Err(e) => eprintln!("warning: {}: {e}", short_uuid(&session.uuid)),
         }
     }
 
     println!("moved {moved}/{count} sessions to [{target_encoded}]");
     if moved != count {
-        bail!("{} session move(s) failed", count - moved);
+        bail!(
+            "{} session move(s) failed, memories left in [{source_encoded}]",
+            count - moved
+        );
     }
-    Ok(())
+    mv_memory::move_all_memories(
+        &projects_dir.join(&source_encoded).join("memory"),
+        &target_dir.join("memory"),
+    )
 }
 
 fn move_session(
     session: &crate::scanner::LocalSession,
     target_dir: &std::path::Path,
     target_encoded: &str,
-    _projects_dir: &std::path::Path,
-) -> Result<()> {
+) -> Result<PathBuf> {
     std::fs::create_dir_all(target_dir)?;
 
     let src_jsonl = &session.jsonl_path;
@@ -454,78 +470,7 @@ fn move_session(
         session.entry.project_path,
     );
 
-    let src_project_dir = src_jsonl
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let src_memory_dir = src_project_dir.join("memory");
-    if src_memory_dir.exists() {
-        let memory_files = find_session_memories(&dst_jsonl, &src_memory_dir);
-        if !memory_files.is_empty() {
-            let dst_memory_dir = target_dir.join("memory");
-            std::fs::create_dir_all(&dst_memory_dir)?;
-            for file in &memory_files {
-                let name = file.file_name().unwrap_or_default();
-                let dst = dst_memory_dir.join(name);
-                if !dst.exists() {
-                    std::fs::rename(file, &dst)?;
-                    println!("  moved memory: {}", name.to_string_lossy());
-                }
-            }
-            update_memory_index(&src_memory_dir, &memory_files)?;
-        }
-    }
-
-    Ok(())
-}
-
-fn find_session_memories(
-    session_jsonl: &std::path::Path,
-    memory_dir: &std::path::Path,
-) -> Vec<PathBuf> {
-    let content = match std::fs::read_to_string(session_jsonl) {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
-
-    let mut found = Vec::new();
-    let entries = match std::fs::read_dir(memory_dir) {
-        Ok(e) => e,
-        Err(_) => return found,
-    };
-
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name == "MEMORY.md" {
-            continue;
-        }
-        let search = format!("/memory/{name}");
-        if content.contains(&search) {
-            found.push(entry.path());
-        }
-    }
-    found
-}
-
-fn update_memory_index(memory_dir: &std::path::Path, moved_files: &[PathBuf]) -> Result<()> {
-    let index_path = memory_dir.join("MEMORY.md");
-    if !index_path.exists() {
-        return Ok(());
-    }
-    let content = std::fs::read_to_string(&index_path)?;
-    let moved_names: Vec<String> = moved_files
-        .iter()
-        .filter_map(|p| p.file_name())
-        .map(|n| n.to_string_lossy().to_string())
-        .collect();
-
-    let filtered: String = content
-        .lines()
-        .filter(|line| !moved_names.iter().any(|name| line.contains(name)))
-        .map(|line| format!("{line}\n"))
-        .collect();
-
-    std::fs::write(&index_path, filtered)?;
-    Ok(())
+    Ok(dst_jsonl)
 }
 
 pub(crate) fn format_size(bytes: u64) -> String {
