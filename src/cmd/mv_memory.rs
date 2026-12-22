@@ -34,6 +34,7 @@ pub(super) fn move_memories(src_dir: &Path, dst_dir: &Path, files: &[PathBuf]) -
     std::fs::create_dir_all(dst_dir)?;
 
     let mut moved = Vec::new();
+    let mut first_error = None;
     for file in files {
         let Some(name) = file.file_name() else {
             continue;
@@ -44,15 +45,25 @@ pub(super) fn move_memories(src_dir: &Path, dst_dir: &Path, files: &[PathBuf]) -
             eprintln!("warning: memory {name} already exists in target, left in source");
             continue;
         }
-        std::fs::rename(file, &dst)?;
-        println!("  moved memory: {name}");
-        moved.push(name);
+        match std::fs::rename(file, &dst) {
+            Ok(()) => {
+                println!("  moved memory: {name}");
+                moved.push(name);
+            }
+            Err(e) => {
+                eprintln!("warning: memory {name} not moved: {e}");
+                first_error.get_or_insert(e);
+            }
+        }
     }
 
-    if moved.is_empty() {
-        return Ok(());
+    if !moved.is_empty() {
+        move_index_entries(src_dir, dst_dir, &moved)?;
     }
-    move_index_entries(src_dir, dst_dir, &moved)
+    match first_error {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
 }
 
 fn memory_entries(memory_dir: &Path) -> Vec<PathBuf> {
@@ -72,6 +83,7 @@ fn links_to_any(line: &str, names: &[String]) -> bool {
     let Some(target) = extract_link_target(line) else {
         return false;
     };
+    let target = target.split('#').next().unwrap_or_default();
     let target = target.trim_start_matches("./");
     names
         .iter()
@@ -117,7 +129,10 @@ fn remove_if_drained(src_dir: &Path) -> Result<()> {
     let src_index = src_dir.join(INDEX);
     if src_index.exists() {
         let text = std::fs::read_to_string(&src_index)?;
-        if text.lines().any(|line| extract_link_target(line).is_some()) {
+        let only_headings = text
+            .lines()
+            .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'));
+        if !only_headings {
             return Ok(());
         }
         std::fs::remove_file(&src_index)?;
@@ -233,6 +248,40 @@ mod tests {
             fx.read(&fx.dst().join(INDEX)),
             "- [Same](same.md) - target\n- [Free](free.md) - free\n"
         );
+    }
+
+    #[test]
+    fn drained_source_keeps_index_with_prose() {
+        let fx = Fixture::new("prose");
+        fx.write(&fx.src().join("a.md"), "a");
+        fx.write(
+            &fx.src().join(INDEX),
+            "# Memory\nAlways use pnpm.\n- [A](a.md) - a\n",
+        );
+        fx.write(&fx.dst().join(INDEX), "# Target\n");
+
+        move_all_memories(&fx.src(), &fx.dst()).unwrap();
+
+        assert_eq!(
+            fx.read(&fx.src().join(INDEX)),
+            "# Memory\nAlways use pnpm.\n"
+        );
+        assert_eq!(
+            fx.read(&fx.dst().join(INDEX)),
+            "# Target\n- [A](a.md) - a\n"
+        );
+    }
+
+    #[test]
+    fn index_entry_with_fragment_moves_with_its_file() {
+        let fx = Fixture::new("fragment");
+        fx.write(&fx.src().join("a.md"), "a");
+        fx.write(&fx.src().join(INDEX), "- [A](a.md#top) - a\n");
+
+        move_all_memories(&fx.src(), &fx.dst()).unwrap();
+
+        assert_eq!(fx.read(&fx.dst().join(INDEX)), "- [A](a.md#top) - a\n");
+        assert!(!fx.src().exists());
     }
 
     #[test]
