@@ -23,8 +23,29 @@ pub(super) fn move_all_memories(src_dir: &Path, dst_dir: &Path) -> Result<()> {
     if !src_dir.exists() {
         return Ok(());
     }
+    let src_index = src_dir.join(INDEX);
+    let dst_index = dst_dir.join(INDEX);
+    let target_had_index = dst_index.exists();
     move_memories(src_dir, dst_dir, &memory_entries(src_dir))?;
-    remove_if_drained(src_dir)
+    if src_index.exists() && !target_had_index {
+        if dst_index.exists() {
+            let text = std::fs::read_to_string(&src_index)?;
+            if text.lines().all(|line| extract_link_target(line).is_none()) {
+                std::fs::remove_file(&src_index)?;
+            }
+        } else {
+            std::fs::create_dir_all(dst_dir)?;
+            std::fs::rename(&src_index, &dst_index)?;
+        }
+    }
+    remove_if_drained(src_dir)?;
+    if src_index.exists() {
+        eprintln!(
+            "warning: {} keeps text the target index lacks, left in source",
+            src_index.display()
+        );
+    }
+    Ok(())
 }
 
 pub(super) fn move_memories(src_dir: &Path, dst_dir: &Path, files: &[PathBuf]) -> Result<()> {
@@ -36,11 +57,11 @@ pub(super) fn move_memories(src_dir: &Path, dst_dir: &Path, files: &[PathBuf]) -
     let mut moved = Vec::new();
     let mut first_error = None;
     for file in files {
-        let Some(name) = file.file_name() else {
+        let Some(os_name) = file.file_name() else {
             continue;
         };
-        let name = name.to_string_lossy().to_string();
-        let dst = dst_dir.join(&name);
+        let name = os_name.to_string_lossy().to_string();
+        let dst = dst_dir.join(os_name);
         if dst.exists() {
             eprintln!("warning: memory {name} already exists in target, left in source");
             continue;
@@ -270,6 +291,38 @@ mod tests {
             fx.read(&fx.dst().join(INDEX)),
             "# Target\n- [A](a.md) - a\n"
         );
+    }
+
+    #[test]
+    fn prose_only_index_moves_when_target_has_none() {
+        let fx = Fixture::new("prose-only");
+        fx.write(&fx.src().join(INDEX), "# Memory\nAlways use pnpm.\n");
+
+        move_all_memories(&fx.src(), &fx.dst()).unwrap();
+
+        assert_eq!(
+            fx.read(&fx.dst().join(INDEX)),
+            "# Memory\nAlways use pnpm.\n"
+        );
+        assert!(!fx.src().exists());
+    }
+
+    #[test]
+    fn copied_prose_does_not_keep_source_alive() {
+        let fx = Fixture::new("copied-prose");
+        fx.write(&fx.src().join("a.md"), "a");
+        fx.write(
+            &fx.src().join(INDEX),
+            "# Memory\nAlways use pnpm.\n- [A](a.md) - a\n",
+        );
+
+        move_all_memories(&fx.src(), &fx.dst()).unwrap();
+
+        assert_eq!(
+            fx.read(&fx.dst().join(INDEX)),
+            "# Memory\nAlways use pnpm.\n- [A](a.md) - a\n"
+        );
+        assert!(!fx.src().exists());
     }
 
     #[test]
