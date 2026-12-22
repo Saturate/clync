@@ -432,10 +432,20 @@ fn mv_by_project(
             count - moved
         );
     }
-    mv_memory::move_all_memories(
-        &projects_dir.join(&source_encoded).join("memory"),
-        &target_dir.join("memory"),
-    )
+    let source_dir = projects_dir.join(&source_encoded);
+    if has_session_logs(&source_dir)? {
+        bail!("sessions remain in [{source_encoded}], memories left there");
+    }
+    mv_memory::move_all_memories(&source_dir.join("memory"), &target_dir.join("memory"))
+}
+
+fn has_session_logs(project_dir: &std::path::Path) -> Result<bool> {
+    for entry in std::fs::read_dir(project_dir)? {
+        if entry?.path().extension().is_some_and(|ext| ext == "jsonl") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn move_session(

@@ -10,6 +10,7 @@ pub(super) fn session_memories(session_jsonl: &Path, memory_dir: &Path) -> Vec<P
         return Vec::new();
     };
     memory_entries(memory_dir)
+        .unwrap_or_default()
         .into_iter()
         .filter(|path| {
             path.file_name().is_some_and(|name| {
@@ -26,8 +27,8 @@ pub(super) fn move_all_memories(src_dir: &Path, dst_dir: &Path) -> Result<()> {
     let src_index = src_dir.join(INDEX);
     let dst_index = dst_dir.join(INDEX);
     let target_had_index = dst_index.exists();
-    move_memories(src_dir, dst_dir, &memory_entries(src_dir))?;
-    if src_index.exists() && !target_had_index && memory_entries(src_dir).is_empty() {
+    move_memories(src_dir, dst_dir, &memory_entries(src_dir)?)?;
+    if src_index.exists() && !target_had_index && memory_entries(src_dir)?.is_empty() {
         if dst_index.exists() {
             let text = std::fs::read_to_string(&src_index)?;
             if text.lines().all(|line| extract_link_target(line).is_none()) {
@@ -62,7 +63,7 @@ pub(super) fn move_memories(src_dir: &Path, dst_dir: &Path, files: &[PathBuf]) -
         };
         let name = os_name.to_string_lossy().to_string();
         let dst = dst_dir.join(os_name);
-        if dst.exists() {
+        if std::fs::symlink_metadata(&dst).is_ok() {
             eprintln!("warning: memory {name} already exists in target, left in source");
             continue;
         }
@@ -87,17 +88,16 @@ pub(super) fn move_memories(src_dir: &Path, dst_dir: &Path, files: &[PathBuf]) -
     }
 }
 
-fn memory_entries(memory_dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(memory_dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_name() != INDEX)
-        .map(|e| e.path())
-        .collect();
+fn memory_entries(memory_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(memory_dir)? {
+        let entry = entry?;
+        if entry.file_name() != INDEX {
+            paths.push(entry.path());
+        }
+    }
     paths.sort();
-    paths
+    Ok(paths)
 }
 
 fn links_to_any(line: &str, names: &[String]) -> bool {
@@ -144,7 +144,7 @@ fn join_lines(lines: &[&str]) -> String {
 }
 
 fn remove_if_drained(src_dir: &Path) -> Result<()> {
-    if !memory_entries(src_dir).is_empty() {
+    if !memory_entries(src_dir)?.is_empty() {
         return Ok(());
     }
     let src_index = src_dir.join(INDEX);
